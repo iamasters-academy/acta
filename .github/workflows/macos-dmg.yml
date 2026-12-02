@@ -16,23 +16,15 @@ on:
 
 jobs:
   dmg:
-    # Mac Intel: los runners arm64 (macos-latest) se quedaban sin capacidad. Xcode compila también arm64,
-    # así que el .dmg sigue siendo universal.
-    runs-on: macos-15-intel
-    env:
-      # GitHub no admite `secrets` dentro de un `if:` de paso; se pasa por una variable del trabajo.
-      HAS_CERT: ${{ secrets.CSC_LINK != '' }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      # pnpm: el pnpm-lock.yaml de este fork no se sube, y el package-lock.json de upstream no tiene las dependencias nuevas (qrcode, selfsigned).
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
       - name: Importar certificado Developer ID
-        if: ${{ env.HAS_CERT == 'true' }}
+        if: ${{ secrets.CSC_LINK != '' }}
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -45,7 +37,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
           security list-keychains -d user -s build.keychain login.keychain
           rm -f /tmp/acta-cert.p12
-      - run: pnpm install --no-frozen-lockfile
+      - run: npm ci
       - name: Empaquetar DMG universal
         env:
           ACTA_ARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.arch || 'universal' }}
@@ -57,7 +49,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: pnpm run package:mac
+        run: npm run package:mac
       - uses: actions/upload-artifact@v4
         with:
           name: acta-macos

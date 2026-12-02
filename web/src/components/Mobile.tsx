@@ -65,7 +65,7 @@ export function MobileCard() {
             <div className="min-w-0 flex-1">
               <div className="text-[13px] text-ink">Conectar también desde fuera de casa</div>
               <div className="mt-0.5 text-[12px] text-ink-4">
-                Con datos móviles o en otra wifi, a través de un túnel gratuito de Cloudflare. La dirección cambia cada vez que Acta se reinicia: vuelve a escanear el código.
+                Con datos móviles o en otra wifi, a través de un túnel gratuito de Cloudflare. La dirección cambia cada vez que Acta se reinicia: vuelve a escanear el código. Cloudflare descifra el tráfico en su red: para reuniones con datos sensibles, mejor dentro de tu wifi.
                 {info.tunnel.enabled && info.tunnel.status === 'starting' && <span className="text-ink-3"> · Abriendo el túnel…</span>}
                 {info.tunnel.enabled && info.tunnel.status === 'ready' && <span className="text-accent-ink"> · Activo</span>}
                 {info.tunnel.enabled && info.tunnel.error && info.tunnel.status !== 'ready' && <span className="text-danger"> · {info.tunnel.error}</span>}

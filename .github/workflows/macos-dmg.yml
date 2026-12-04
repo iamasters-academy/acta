@@ -24,11 +24,12 @@ jobs:
           node-version: '22'
           cache: npm
       - name: Importar certificado Developer ID
-        if: ${{ secrets.CSC_LINK != '' }}
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        # GitHub no deja usar secrets en un if de paso: se comprueba aquí.
         run: |
+          if [ -z "$CSC_LINK" ]; then echo "Sin certificado: se firma sin Developer ID"; exit 0; fi
           echo "$CSC_LINK" | base64 --decode > /tmp/acta-cert.p12
           security create-keychain -p actions build.keychain
           security set-keychain-settings -lut 21600 build.keychain

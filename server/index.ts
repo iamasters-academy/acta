@@ -15,11 +15,13 @@ import {
   bus, activeSession, startRecording, stopRecording, pauseRecording, resumeRecording, helperAvailable, RecordingSession, startFileSource,
 } from './recorder.ts';
 import { upcomingEvents, calendarErrors, clearCalendarCache, type CalEvent } from './calendar.ts';
-import { detectorState, startDetector, startCalendarWatcher } from './detector.ts';
+import { detectorState, startDetector, startCalendarWatcher, stopDetector } from './detector.ts';
 import { enhanceMeeting, extractActionItems, chat, brief, identifySpeakers } from './ai.ts';
 import { providerAvailable } from './llm.ts';
+import { dictate, dictationSettings, DICTATION_SETTING_KEYS } from './dictation.ts';
+import { remoteInfo, rotateRemoteToken, setQrMirror, setTunnel, startRemote, stopRemote } from './remote.ts';
 import { toHtml, toMarkdown, writeExport, sendTo } from './integrations.ts';
-import { accounts as googleAccounts, clearCustomClient, clientInfo as googleClientInfo, disconnect as googleDisconnect, googleConfigured, handleCallback as googleCallback, refreshCalendars, setCalendarsEnabled, setCustomClient, startAuth as googleAuth, googleErrors } from './google.ts';
+import { accounts as googleAccounts, clearCustomClient, clientInfo as googleClientInfo, disconnect as googleDisconnect, googleConfigured, handleCallback as googleCallback, refreshCalendars, setCalendarsEnabled, setCustomClient, startAuth as googleAuth, googleErrors, checkAccounts as checkGoogleAccounts } from './google.ts';
 
 const execFileP = promisify(execFile);
 const DEV = process.argv.includes('--dev');
@@ -130,7 +132,7 @@ const KEY_NAMES = ['OPENAI_API_KEY', 'GROQ_API_KEY', 'ANTHROPIC_API_KEY', 'DEEPG
 app.get('/api/settings', ah(() => {
   const appKeys = getSetting<Record<string, string>>('apiKeys', {});
   const keys = Object.fromEntries(KEY_NAMES.map((k) => [k, {
-    set: !!apiKey(k), masked: maskKey(apiKey(k)), source: appKeys[k] ? 'guardada en este Mac' : process.env[k] ? (envSources[k] ? `leída de ${path.relative(ROOT, envSources[k]) || envSources[k]}` : 'variable de entorno') : '',
+    set: !!apiKey(k), masked: maskKey(apiKey(k)), source: appKeys[k] ? 'guardada en este ordenador' : process.env[k] ? (envSources[k] ? `leída de ${path.relative(ROOT, envSources[k]) || envSources[k]}` : 'variable de entorno') : '',
   }]));
   return {
     userName: getSetting('userName', ''),
@@ -152,6 +154,7 @@ app.get('/api/settings', ah(() => {
     claudeCliEnabled: getSetting('claudeCliEnabled', false),
     micDeviceUID: getSetting('micDeviceUID', ''),
     identifySpeakers: getSetting('identifySpeakers', true),
+    ...dictationSettings(),
     models: { notes: defaultModel('notes'), chat: defaultModel('chat'), fast: defaultModel('fast') },
     integrations: getSetting('integrations', {}),
     keys,
@@ -167,7 +170,7 @@ app.put('/api/settings', ah((req) => {
   const b = req.body || {};
   const simple = ['userName', 'selfEmails', 'language', 'vocabulary', 'sttProvider', 'openaiSttModel', 'echoCancellation', 'saveAudio', 'autoDetect',
     'autoStopMinutes', 'autoStopOnMeetingEnd', 'autoEnhance', 'calendarNotifyMinutes', 'calendars', 'macCalendarEnabled', 'claudeCliEnabled',
-    'models', 'integrations', 'onboarded', 'localWhisperModel', 'micDeviceUID', 'identifySpeakers'];
+    'models', 'integrations', 'onboarded', 'localWhisperModel', 'micDeviceUID', 'identifySpeakers', ...DICTATION_SETTING_KEYS];
   for (const k of simple) if (k in b) setSetting(k, b[k]);
   if (b.keys) {
     const cur = getSetting<Record<string, string>>('apiKeys', {});
@@ -179,6 +182,7 @@ app.put('/api/settings', ah((req) => {
     setSetting('apiKeys', cur);
   }
   if ('calendars' in b || 'macCalendarEnabled' in b) clearCalendarCache();
+  if (DICTATION_SETTING_KEYS.some((k) => k in b)) bus.emit('event', { type: 'dictation.settings', ...dictationSettings() });
   return { ok: true };
 }));
 
@@ -192,12 +196,11 @@ app.get('/api/meetings', ah((req) => {
   return listMeetings();
 }));
 
-app.post('/api/meetings', ah((req) => {
-  const b = req.body || {};
+function createMeeting(b: any): string {
   const ev: CalEvent | undefined = b.calendarEvent;
   if (ev) {
     const existing = get('SELECT id FROM meetings WHERE calendar_event_id = ? AND archived_at IS NULL', ev.id);
-    if (existing) return { id: existing.id };
+    if (existing) return existing.id;
   }
   const id = uid('mt_');
   const t = now();
@@ -210,8 +213,10 @@ app.post('/api/meetings', ah((req) => {
   linkAttendees(id, attendees);
   reindexMeeting(id);
   bus.emit('event', { type: 'meetings.changed' });
-  return { id };
-}));
+  return id;
+}
+
+app.post('/api/meetings', ah((req) => ({ id: createMeeting(req.body || {}) })));
 
 app.get('/api/meetings/:id', ah((req) => {
   const m = parseMeeting(get('SELECT * FROM meetings WHERE id = ?', req.params.id));
@@ -444,12 +449,15 @@ app.post('/api/google/connect', ah(async (req) => ({ url: await googleAuth(req.b
 app.get('/api/google/callback', async (req, res) => {
   res.type('html').send(await googleCallback(new URLSearchParams(req.url.split('?')[1] || '')));
 });
-app.get('/api/google/accounts', ah(() => ({
-  configured: googleConfigured(),
-  client: googleClientInfo(),
-  accounts: googleAccounts().map((a) => ({ email: a.email, name: a.name, picture: a.picture, calendars: a.calendars, connectedAt: a.connectedAt })),
-  errors: googleErrors(),
-})));
+app.get('/api/google/accounts', ah(async () => {
+  await checkGoogleAccounts();
+  return {
+    configured: googleConfigured(),
+    client: googleClientInfo(),
+    accounts: googleAccounts().map((a) => ({ email: a.email, name: a.name, picture: a.picture, calendars: a.calendars, connectedAt: a.connectedAt })),
+    errors: googleErrors(),
+  };
+}));
 app.put('/api/google/client', ah((req) => {
   setCustomClient({ id: req.body?.id, secret: req.body?.secret, json: req.body?.json });
   clearCalendarCache();
@@ -520,6 +528,17 @@ app.post('/api/open-path', ah((req) => {
   return { ok: true };
 }));
 
+// ---------- dictation (body: raw 16 kHz mono s16le PCM) ----------
+app.post('/api/dictate', express.raw({ type: 'application/octet-stream', limit: '40mb' }), ah(async (req) => {
+  const buf = req.body as Buffer;
+  if (!Buffer.isBuffer(buf) || buf.length < 2) return { text: '', raw: '', durationMs: 0, cleaned: false, ms: 0 };
+  const bytes = new Uint8Array(buf.byteLength - (buf.byteLength % 2));
+  bytes.set(buf.subarray(0, bytes.length));
+  const header = (h: string) => { try { return decodeURIComponent(String(req.headers[h] || '')).slice(0, 300); } catch { return ''; } };
+  return dictate(new Int16Array(bytes.buffer), { exe: header('x-app-exe'), title: header('x-app-title') });
+}));
+app.get('/api/dictation', ah(() => dictationSettings()));
+
 // ---------- import audio ----------
 app.post('/api/import', express.raw({ type: '*/*', limit: '4gb' }), ah(async (req) => {
   const name = decodeURIComponent(String(req.headers['x-filename'] || 'audio'));
@@ -545,6 +564,21 @@ app.post('/api/import', express.raw({ type: '*/*', limit: '4gb' }), ah(async (re
     bus.emit('event', { type: 'meetings.changed' });
   }));
   return { id };
+}));
+
+// ---------- phones and tablets as microphones ----------
+const remoteOpts = { createNote: (title: string) => createMeeting({ title, source: 'remote' }) };
+app.get('/api/remote', ah((req) => remoteInfo(String(req.query.address || '') || undefined)));
+app.post('/api/remote', ah(async (req) => {
+  const b = req.body || {};
+  if (typeof b.enabled === 'boolean') {
+    setSetting('remoteEnabled', b.enabled);
+    if (b.enabled) await startRemote(remoteOpts); else await stopRemote();
+  }
+  if (typeof b.tunnel === 'boolean') await setTunnel(b.tunnel);
+  if (typeof b.qrMirror === 'string') await setQrMirror(b.qrMirror);
+  if (b.rotate) await rotateRemoteToken();
+  return remoteInfo(b.address || undefined);
 }));
 
 // ---------- native helper ----------
@@ -618,7 +652,27 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`Datos: ${DATA_DIR}`);
   startDetector();
   startCalendarWatcher();
+  void startRemote(remoteOpts);
 });
 
-process.on('SIGTERM', async () => { await stopRecording('shutdown'); process.exit(0); });
-process.on('SIGINT', async () => { await stopRecording('shutdown'); process.exit(0); });
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopDetector();
+  await stopRecording('shutdown').catch(() => {});
+  await stopRemote().catch(() => {});
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());
+
+// If the desktop shell dies without telling us (crash, Task Manager), don't stay behind
+// holding the port: the next Acta would refuse to start.
+const parentPid = Number(process.env.ACTA_PARENT_PID || 0);
+if (parentPid) {
+  setInterval(() => {
+    try { process.kill(parentPid, 0); }
+    catch (e: any) { if (e?.code === 'ESRCH') { console.log('[server] la app se ha cerrado; salgo'); void shutdown(); } }
+  }, 3000).unref();
+}

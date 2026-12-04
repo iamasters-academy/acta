@@ -5,6 +5,7 @@ import { api } from '../api';
 import { useApp } from '../store';
 import { Button, Input, PageHeader, Textarea, Toggle, cx, toast } from '../components/ui';
 import { GoogleAccounts } from '../components/Google';
+import { MobileCard } from '../components/Mobile';
 
 function Card({ id, title, desc, children }: { id: string; title: string; desc?: ReactNode; children: ReactNode }) {
   return (
@@ -35,6 +36,23 @@ const KEY_DEFS = [
   { id: 'DEEPGRAM_API_KEY', label: 'Deepgram', hint: 'Solo transcripción.', href: 'https://console.deepgram.com/', link: 'Crear clave' },
   { id: 'ANTHROPIC_API_KEY', label: 'Anthropic', hint: 'Solo notas y chat.', href: 'https://console.anthropic.com/settings/keys', link: 'Crear clave' },
 ] as const;
+
+const DICTATION_SHORTCUTS = ['CommandOrControl+Shift+Space', 'CommandOrControl+Alt+Space', 'CommandOrControl+Shift+D', 'Alt+Shift+D', 'F9'];
+// Ctrl + Windows is read by acta-audio.exe's keyboard hook, so it only exists on Windows.
+const CTRL_WIN = 'CtrlWin';
+function dictationShortcuts(platform?: string) {
+  return platform === 'win32' ? [CTRL_WIN, ...DICTATION_SHORTCUTS] : DICTATION_SHORTCUTS;
+}
+function shortcutLabel(acc: string, platform?: string) {
+  if (acc === CTRL_WIN) return 'Ctrl + Windows (mantener para hablar)';
+  const mac = platform === 'darwin';
+  return acc
+    .replace('CommandOrControl', mac ? '⌘' : 'Ctrl')
+    .replace('Alt', mac ? '⌥' : 'Alt')
+    .replace('Shift', mac ? '⇧' : 'Mayús')
+    .replace('Space', 'Espacio')
+    .split('+').join(mac ? '' : ' + ');
+}
 
 export function SettingsPage() {
   const { state, refreshState } = useApp();
@@ -79,7 +97,7 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-[760px] space-y-6 px-8 pb-24 pt-10">
-      <PageHeader title="Ajustes" subtitle={<>Todo se guarda en tu Mac, en <code className="text-[12px]">{s.dataDir}</code>.</>} />
+      <PageHeader title="Ajustes" subtitle={<>Todo se guarda en este ordenador, en <code className="text-[12px]">{s.dataDir}</code>.</>} />
 
       <Card id="perfil" title="Tú">
         <Row label="Tu nombre" hint="Así te nombra Acta en las notas y en la transcripción.">
@@ -128,6 +146,32 @@ export function SettingsPage() {
         <Row label="Guardar el audio" hint="Granola no guarda audio. Si lo activas, Acta guarda un .m4a de cada reunión."><Toggle checked={s.saveAudio} onChange={(v) => void save({ saveAudio: v })} /></Row>
       </Card>
 
+      <Card id="dictado" title="Dictado" desc="Escribe hablando en cualquier aplicación: pulsa el atajo, habla y vuelve a pulsarlo. El texto aparece donde esté el cursor. Esc cancela.">
+        <Row label="Dictar en cualquier app"><Toggle checked={s.dictationEnabled} onChange={(v) => void save({ dictationEnabled: v })} /></Row>
+        <Row label="Atajo" hint={s.dictationShortcut === CTRL_WIN
+          ? 'Mantén Ctrl + Windows mientras hablas y suelta para pegar. Con un toque corto se queda escuchando hasta el siguiente toque.'
+          : 'El mismo atajo empieza y termina el dictado.'}>
+          <Select value={s.dictationShortcut} disabled={!s.dictationEnabled} onChange={(e) => void save({ dictationShortcut: e.target.value })}>
+            {dictationShortcuts(state?.platform).map((a) => <option key={a} value={a}>{shortcutLabel(a, state?.platform)}</option>)}
+          </Select>
+        </Row>
+        <Row label="Repasar el texto con IA" hint="Quita muletillas y repeticiones, corrige palabras mal oídas por el contexto y pone puntuación.">
+          <Toggle checked={s.dictationCleanup} onChange={(v) => void save({ dictationCleanup: v })} />
+        </Row>
+        <Row label="Modelo del repaso" hint="Uno más potente corrige mejor las palabras difíciles, pero tarda un poco más en pegar.">
+          <Select value={s.dictationModel || ''} disabled={!s.dictationCleanup} onChange={(e) => void save({ dictationModel: e.target.value })}>
+            <option value="">Automático (el más rápido)</option>
+            {(state?.models || []).map((m) => <option key={m.id} value={m.id} disabled={!m.available}>{m.label} · {m.speed}{m.available ? '' : ' (sin clave)'}</option>)}
+          </Select>
+        </Row>
+        <Row label="Adaptar el estilo a la app" hint="Más cuidado en un correo, más breve en un chat, exacto en un editor de código. Al modelo solo le llega el tipo de app, nunca el título de la ventana.">
+          <Toggle checked={s.dictationAppStyle} onChange={(v) => void save({ dictationAppStyle: v })} />
+        </Row>
+        <div className="px-5 py-3 text-[12px] text-ink-4">Usa el motor, el idioma y el vocabulario de «Transcripción». El audio del dictado no se guarda.</div>
+      </Card>
+
+      <MobileCard />
+
       <Card id="ia" title="Inteligencia artificial" desc="Elige qué modelo escribe tus notas y cuál responde en el chat.">
         {(['notes', 'chat', 'fast'] as const).map((k) => (
           <Row key={k} label={{ notes: 'Notas mejoradas', chat: 'Chat y recetas', fast: 'Tareas, títulos y resúmenes' }[k]}>
@@ -140,7 +184,7 @@ export function SettingsPage() {
         <Row label="Usar Claude con tu suscripción" hint="Vía Claude Code (claude -p). Sin coste por uso, algo más lento."><Toggle checked={s.claudeCliEnabled} onChange={(v) => void save({ claudeCliEnabled: v })} /></Row>
       </Card>
 
-      <Card id="claves" title="Claves" desc="Pega la clave de tu propia cuenta. Queda en la base de datos de Acta, en este Mac, y no se comparte con nadie. Con Groq u OpenAI basta para transcribir y para las notas.">
+      <Card id="claves" title="Claves" desc="Pega la clave de tu propia cuenta. Queda en la base de datos de Acta, en este ordenador, y no se comparte con nadie. Con Groq u OpenAI basta para transcribir y para las notas.">
         {KEY_DEFS.map((k) => {
           const v = s.keys[k.id] || { set: false, masked: '', source: '' };
           return (
@@ -258,7 +302,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card id="datos" title="Datos" desc="Nada sale de tu Mac salvo el audio y el texto que envías al proveedor de transcripción y de IA que elijas.">
+      <Card id="datos" title="Datos" desc="Nada sale de tu ordenador salvo el audio y el texto que envías al proveedor de transcripción y de IA que elijas.">
         <Row label="Carpeta de datos" hint={s.dataDir}><Button variant="outline" onClick={() => void api.post('/api/open-path', { path: s.dataDir })}>Abrir</Button></Row>
         <Row label="Exportaciones" hint={s.exportDir}><Button variant="outline" onClick={() => void api.post('/api/open-path', { path: s.exportDir })}>Abrir</Button></Row>
       </Card>

@@ -166,6 +166,9 @@ El workflow `.github/workflows/windows-setup.yml` hace lo mismo en `windows-late
 | Calendario | «Conectar con Google» (cada persona carga su cliente de Google en Ajustes, o la build trae uno de serie), URL iCal y, en el Mac, el Calendario del sistema. |
 | Notas, plantillas, chat, tareas | En local. La IA solo entra cuando hay una clave en Ajustes. |
 | Escritorio | Ventana, icono en la barra de menús, notificaciones, `⌘⇧N`. |
+| Dictado en cualquier app | Pulsas un atajo, hablas y el texto aparece donde esté el cursor, repasado con IA y adaptado a la app (correo, chat, código…). En Windows, además, **Ctrl + Windows**: mantener para hablar y soltar para pegar. Ajustes → Dictado. |
+| Móvil o tablet como micrófono | Ajustes → Móvil: escaneas un QR y grabas desde el teléfono, sin instalar nada; la transcripción aparece en el ordenador en directo. Admite varios a la vez, cada uno con su nombre. Va por HTTPS en tu wifi, con un modo de reserva por HTTP para redes que cortan los WebSocket. |
+| Móvil desde fuera de casa (opcional, apagado por defecto) | Un túnel gratuito de Cloudflare (`cloudflared`, descargado de su release oficial y comprobado con SHA-256). Cloudflare descifra el tráfico en su red: para reuniones con datos sensibles, mejor dentro de tu wifi. |
 
 Atajos: `⌘K` buscar · `⌘N` nueva nota · `⌘J` preguntar.
 
@@ -174,6 +177,8 @@ Atajos: `⌘K` buscar · `⌘N` nueva nota · `⌘J` preguntar.
 - `server/` — API Express, WebSocket y `node:sqlite` + FTS5. En desarrollo, `node server/index.ts`. En la app, `scripts/build-payload.mjs` lo empaqueta con esbuild a JavaScript.
 - `native/main.swift` — capturador, detector, permisos y eventos de calendario. Solo se compila en macOS.
 - `native/win/acta-audio.cpp` — detector de reuniones para Windows. El audio lo captura Electron.
+- `server/dictation.ts`, `electron/dictation.cjs` — dictado en cualquier app.
+- `server/remote.ts`, `server/mobile.ts` — servidor y página del móvil como micrófono. `server/tunnel.ts` — túnel opcional de Cloudflare.
 - `web/` — React 19, Tailwind 4 y TipTap.
 - `electron/` — ventana y barra de menús. En la app empaquetada arranca el servidor con `ELECTRON_RUN_AS_NODE=1`.
 - `scripts/package-mac.sh` — DMG y zip universales (arm64 + x64).

@@ -4,6 +4,9 @@
 //
 //   acta-audio.exe detect [--interval S]
 //   acta-audio.exe check | devices | request | events | capture
+//   acta-audio.exe paste   (dictation: sends Ctrl+V to the focused window)
+//   acta-audio.exe hotkey  (dictation: reports Ctrl+Win down/up as JSON lines)
+//   acta-audio.exe foreground  (dictation: exe and title of the focused window)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -252,6 +255,129 @@ static void printDetect() {
   printLine(json);
 }
 
+// Dictation: the shell has already put the text on the clipboard. First let go of any
+// modifier the user may still be holding from the shortcut (Shift+V would type a "V"),
+// then press Ctrl+V in whatever window has the focus.
+static void keyEvent(std::vector<INPUT>& in, WORD vk, bool up) {
+  INPUT i = {};
+  i.type = INPUT_KEYBOARD;
+  i.ki.wVk = vk;
+  i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+  if (vk == VK_RWIN || vk == VK_LWIN || vk == VK_RMENU || vk == VK_RCONTROL) i.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  in.push_back(i);
+}
+
+static int sendPaste() {
+  std::vector<INPUT> in;
+  const WORD held[] = { VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_LCONTROL, VK_RCONTROL };
+  for (WORD vk : held) if (GetAsyncKeyState(vk) & 0x8000) keyEvent(in, vk, true);
+  keyEvent(in, VK_CONTROL, false);
+  keyEvent(in, 'V', false);
+  keyEvent(in, 'V', true);
+  keyEvent(in, VK_CONTROL, true);
+  const UINT sent = SendInput((UINT)in.size(), in.data(), sizeof(INPUT));
+  if (sent != in.size()) {
+    fprintf(stderr, "SendInput: %lu\n", GetLastError());
+    return 1;
+  }
+  printLine("{\"ok\":true}");
+  return 0;
+}
+
+// Dictation hotkey made only of modifiers (Ctrl + Windows), which RegisterHotKey and
+// Electron's globalShortcut can't express. A low-level keyboard hook prints:
+//   {"hotkey":"down"}    Ctrl and Win are both held, nothing else pressed
+//   {"hotkey":"up"}      one of them was released
+//   {"hotkey":"cancel"}  another key joined (Ctrl+Win+D, Ctrl+Win+→…): leave it to Windows
+// When the combo fires we inject an unassigned key so that letting go of Win does not
+// open the Start menu.
+static bool g_ctrl[2] = { false, false };
+static bool g_win[2] = { false, false };
+static bool g_active = false;   // combo is down and reported
+static bool g_spoiled = false;  // another key was pressed during this combo
+
+static void emitHotkey(const char* what) {
+  printf("{\"hotkey\":\"%s\"}\n", what);
+  fflush(stdout);
+}
+
+static void maskStartMenu() {
+  INPUT in[2] = {};
+  in[0].type = in[1].type = INPUT_KEYBOARD;
+  in[0].ki.wVk = in[1].ki.wVk = 0xE8;  // unassigned virtual key
+  in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  SendInput(2, in, sizeof(INPUT));
+}
+
+static LRESULT CALLBACK hotkeyHook(int nCode, WPARAM wParam, LPARAM lParam) {
+  if (nCode == HC_ACTION) {
+    const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lParam;
+    if (!(k->flags & LLKHF_INJECTED)) {
+      const bool down = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
+      const DWORD vk = k->vkCode;
+      bool isMod = true;
+      if (vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL) g_ctrl[vk == VK_RCONTROL] = down;
+      else if (vk == VK_LWIN || vk == VK_RWIN) g_win[vk == VK_RWIN] = down;
+      else isMod = false;
+      const bool both = (g_ctrl[0] || g_ctrl[1]) && (g_win[0] || g_win[1]);
+      if (!isMod && down && (both || g_active)) {
+        if (g_active) emitHotkey("cancel");
+        g_active = false;
+        g_spoiled = true;
+      } else if (isMod) {
+        if (both && !g_active && !g_spoiled) {
+          g_active = true;
+          maskStartMenu();
+          emitHotkey("down");
+        } else if (!both) {
+          if (g_active) emitHotkey("up");
+          g_active = false;
+          if (!(g_ctrl[0] || g_ctrl[1]) && !(g_win[0] || g_win[1])) g_spoiled = false;
+        }
+      }
+    }
+  }
+  return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+static int runHotkey() {
+  HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, hotkeyHook, GetModuleHandleW(nullptr), 0);
+  if (!hook) {
+    fprintf(stderr, "SetWindowsHookEx: %lu\n", GetLastError());
+    return 1;
+  }
+  printLine("{\"hotkey\":\"ready\"}");
+  MSG msg;
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  UnhookWindowsHookEx(hook);
+  return 0;
+}
+
+// Dictation: which app will receive the text, so the clean-up can match its style.
+//   {"exe":"outlook.exe","title":"Bandeja de entrada - ..."}
+static int printForeground() {
+  HWND hwnd = GetForegroundWindow();
+  std::wstring exe, title;
+  if (hwnd) {
+    wchar_t buf[512] = {};
+    GetWindowTextW(hwnd, buf, 511);
+    title = buf;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+      wchar_t path[MAX_PATH * 2] = {};
+      DWORD n = MAX_PATH * 2;
+      if (QueryFullProcessImageNameW(h, 0, path, &n)) exe = fileName(path);
+      CloseHandle(h);
+    }
+  }
+  printLine("{\"exe\":\"" + jsonEscape(utf8(exe)) + "\",\"title\":\"" + jsonEscape(utf8(title)) + "\"}");
+  return 0;
+}
+
 static std::wstring argAt(int argc, wchar_t** argv, int i) { return i < argc ? argv[i] : L""; }
 
 int main() {
@@ -276,11 +402,17 @@ int main() {
     printLine("[]");
   } else if (cmd == L"request") {
     printLine("{}");
+  } else if (cmd == L"paste") {
+    code = sendPaste();
+  } else if (cmd == L"hotkey") {
+    code = runHotkey();
+  } else if (cmd == L"foreground") {
+    code = printForeground();
   } else if (cmd == L"capture") {
     fprintf(stderr, "En Windows el audio lo captura la ventana de Acta, no este programa.\n");
     code = 2;
   } else {
-    fprintf(stderr, "uso: acta-audio detect|check|devices|request|events\n");
+    fprintf(stderr, "uso: acta-audio detect|check|devices|request|events|paste|hotkey|foreground\n");
     code = 2;
   }
   LocalFree(argv);
